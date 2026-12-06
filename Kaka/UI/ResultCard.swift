@@ -9,9 +9,19 @@ struct ResultCard: View {
     let onOpen: () -> Void
     let onAdjust: (Int?) -> Void
     let onHide: () -> Void
+    /// The stitching view was on screen here, so the joins are traced when the long image arrives.
+    @State private var sawStitching = false
+    @State private var landed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Screenshots picked a moment ago are still flying into this card; the result waits for them.
+    private var awaitingArrival: Bool {
+        guard card.origin == .picked, !landed, !reduceMotion, let added = card.date else { return false }
+        return Date.now.timeIntervalSince(added) < Motion.arrivalHold
+    }
 
     var body: some View {
-        content
+        ZStack { content }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.surface)
             .clipShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
@@ -20,25 +30,57 @@ struct ResultCard: View {
                     .strokeBorder(Theme.hairline, lineWidth: 1)
             }
             .cardShadow()
+            .animation(stage == .longImage ? Motion.unroll : Motion.settle, value: stage)
             .animation(.snappy, value: card.session.phase)
+            .task(id: card.id) {
+                guard awaitingArrival, let added = card.date else { return }
+                try? await Task.sleep(for: .seconds(Motion.arrivalHold - Date.now.timeIntervalSince(added)))
+                landed = true
+            }
+    }
+
+    private enum Stage { case longImage, tooMany, problem, failed, preview, working }
+
+    private var stage: Stage {
+        let session = card.session
+        if awaitingArrival { return .working }
+        if !session.previewTiles.isEmpty, session.plan != nil { return .longImage }
+        if card.exceedsInputLimit && card.hasStarted && session.inputs.isEmpty && !session.phase.isBusy { return .tooMany }
+        if session.phase == .needsAdjustment, session.analysis != nil { return .problem }
+        if session.phase == .failed || session.phase == .needsAdjustment { return .failed }
+        if session.phase == .ready, session.plan != nil { return .preview }
+        return .working
     }
 
     @ViewBuilder private var content: some View {
         let session = card.session
-        if !session.previewTiles.isEmpty, let plan = session.plan {
-            LongImageContent(session: session, plan: plan, onOpen: onOpen)
-        } else if card.exceedsInputLimit && card.hasStarted && session.inputs.isEmpty && !session.phase.isBusy {
+        switch stage {
+        case .longImage:
+            if let plan = session.plan {
+                LongImageContent(session: session, plan: plan, traceSeams: sawStitching && !reduceMotion, onOpen: onOpen)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        case .tooMany:
             TooManyContent(card: card, onHide: onHide)
-        } else if session.phase == .needsAdjustment, session.analysis != nil {
+        case .problem:
             ProblemContent(card: card, onAdjust: onAdjust, onHide: onHide)
-        } else if session.phase == .failed || (session.phase == .needsAdjustment && session.analysis == nil) {
+        case .failed:
             FailedContent(card: card, onHide: onHide)
-        } else if session.phase == .ready, session.plan != nil {
-            WorkingContent(card: card, message: "正在生成预览…")
+        case .preview:
+            stitching("正在生成预览…")
                 .task { await session.rebuildPreview() }
-        } else {
-            WorkingContent(card: card, message: workingMessage)
+        case .working:
+            stitching(workingMessage)
         }
+    }
+
+    /// Kept above whatever replaces it, which it uncovers by wiping away from the top.
+    private func stitching(_ message: LocalizedStringResource) -> some View {
+        WorkingContent(card: card, message: message)
+            .background(Theme.surface)
+            .transition(reduceMotion ? .opacity : AnyTransition(AsymmetricTransition(insertion: .opacity, removal: UnrollAway())))
+            .zIndex(1)
+            .onAppear { sawStitching = true }
     }
 
     private var workingMessage: LocalizedStringResource {
@@ -60,13 +102,15 @@ struct ResultCard: View {
 private struct LongImageContent: View {
     let session: StitchSession
     let plan: StitchPlan
+    /// Run a thread across each join as the image unrolls past it.
+    let traceSeams: Bool
     let onOpen: () -> Void
 
     var body: some View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(session.previewTiles) { tile in
-                    TileImage(url: tile.url, placeholder: Theme.surface)
+                    TileImage(url: tile.url, placeholder: Theme.surface, exportable: session.canExport)
                         .aspectRatio(CGFloat(tile.size.width) / CGFloat(max(1, tile.size.height)), contentMode: .fit)
                 }
             }
@@ -74,21 +118,24 @@ private struct LongImageContent: View {
                 GeometryReader { proxy in
                     let scale = proxy.size.width / CGFloat(max(1, plan.size.width))
                     ForEach(seamRows, id: \.self) { row in
-                        SeamTick()
-                            .offset(y: CGFloat(row) * scale - 9)
+                        let y = CGFloat(row) * scale
+                        // Timed to follow the unrolling edge down the card.
+                        SeamMark(animated: traceSeams && y < 900, delay: 0.15 + Double(y) / 750)
+                            .frame(width: proxy.size.width)
+                            .offset(y: y - 9)
                     }
                 }
                 .allowsHitTesting(false)
             }
             .contentShape(.rect)
-            .onTapGesture(perform: onOpen)
+            .onTapGesture { if session.phase != .analyzing { onOpen() } }
         }
         .scrollIndicators(.visible)
         .accessibilityElement()
         .accessibilityLabel("拼好的长图，\(plan.size.label) 像素")
         .accessibilityHint("轻点查看大图")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, onOpen)
+        .accessibilityAction { if session.phase != .analyzing { onOpen() } }
     }
 
     /// Where the screenshots join, in rows of the final (cropped) image.
@@ -105,16 +152,6 @@ private struct LongImageContent: View {
     }
 }
 
-/// A small notch at the card's edge marking a join, so the result reads as stitched, not pasted.
-private struct SeamTick: View {
-    var body: some View {
-        Capsule()
-            .fill(Theme.seam)
-            .frame(width: 4, height: 18)
-            .padding(.leading, 3)
-    }
-}
-
 // MARK: Working
 
 private struct WorkingContent: View {
@@ -122,73 +159,24 @@ private struct WorkingContent: View {
     let message: LocalizedStringResource
 
     var body: some View {
-        VStack(spacing: 26) {
+        let progress = card.session.progress
+        VStack(spacing: 22) {
             Spacer()
-            FannedScreenshots(card: card)
-                .frame(height: 260)
-            VStack(spacing: 10) {
+            StitchingStrip(isActive: card.hasStarted || card.session.phase.isBusy)
+            VStack(spacing: 14) {
                 Text(message)
                     .font(Theme.headline)
                     .foregroundStyle(Theme.ink)
                     .contentTransition(.numericText())
-                if let progress = card.session.progress, progress.total > 0 {
-                    ProgressView(value: progress.fraction)
-                        .tint(Theme.accent)
-                        .frame(width: 140)
-                } else {
-                    ProgressView().tint(Theme.secondaryInk)
-                }
+                // Holds its place when there is nothing to count, so the text does not jump.
+                ThreadProgress(fraction: progress?.fraction ?? 0)
+                    .opacity(progress.map { $0.total > 0 } == true ? 1 : 0)
             }
             Spacer()
         }
         .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-}
-
-/// Up to three screenshots fanned out, the way they come together into one image.
-private struct FannedScreenshots: View {
-    let card: StitchLibrary.Card
-    @State private var breathe = false
-
-    var body: some View {
-        ZStack {
-            ForEach(Array(sources.enumerated().reversed()), id: \.offset) { index, source in
-                thumbnail(source)
-                    .frame(width: 120, height: 250)
-                    .clipShape(.rect(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1)
-                    }
-                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
-                    .rotationEffect(.degrees(rotation(index)))
-                    .offset(x: offset(index), y: index == 0 ? 0 : 10)
-            }
-        }
-        .scaleEffect(breathe ? 1.0 : 0.97)
-        .animation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true), value: breathe)
-        .onAppear { breathe = true }
-        .accessibilityHidden(true)
-    }
-
-    private enum Source { case asset(ScreenshotAsset?), tile(URL?) }
-
-    private var sources: [Source] {
-        let previews = card.session.sourcePreviews
-        if previews.isEmpty == false { return previews.prefix(3).map { .tile($0.url) } }
-        if let lead = card.leadAsset { return [.asset(lead), .tile(nil), .tile(nil)] }
-        return [.tile(nil), .tile(nil), .tile(nil)]
-    }
-
-    @ViewBuilder private func thumbnail(_ source: Source) -> some View {
-        switch source {
-        case .asset(let asset): AssetThumbnail(asset: asset)
-        case .tile(let url):
-            if let url { TileImage(url: url).aspectRatio(contentMode: .fill) } else { Theme.sunken }
-        }
-    }
-
-    private func rotation(_ index: Int) -> Double { [0, -7, 7][min(index, 2)] }
-    private func offset(_ index: Int) -> CGFloat { [0, -54, 54][min(index, 2)] }
 }
 
 // MARK: Problems
@@ -343,7 +331,14 @@ struct EmptyStateCard: View {
         Group {
             switch library.permissions.read {
             case _ where library.permissions.read.canRead && !library.hasLoaded:
-                ProgressView("正在查找连续截图…")
+                VStack(spacing: 18) {
+                    FindingIllustration()
+                        .frame(height: 260)
+                    Text("正在查找连续截图…")
+                        .font(Theme.headline)
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+                .padding(24)
             case .authorized, .limited:
                 CardMessage(illustration: true, title: "最近没有能接上的连续截图",
                             message: "滑动页面时，每截一张都和上一张留一点相同的内容，回到这里就自动拼好了。") {
@@ -374,6 +369,7 @@ struct EmptyStateCard: View {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1)
         }
         .cardShadow()
+        .animation(.smooth(duration: 0.45), value: library.hasLoaded)
     }
 
     @ViewBuilder private func pickButton(primary: Bool) -> some View {

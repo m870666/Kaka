@@ -109,6 +109,39 @@ struct RenderingTests {
         }
     }
 
+    @Test func crossTileSourcesAreDecodedOnceAndReassembleExactly() async throws {
+        try await withDirectory { directory in
+            let a = try rowImage(width: 8, height: 19)
+            let b = try rowImage(width: 8, height: 12, offset: 19)
+            let inputs = try save([a, b], to: directory)
+            let slices = [SourceSlice(sourceID: inputs[0].id, startY: 2, endY: 18),
+                          SourceSlice(sourceID: inputs[1].id, startY: 3, endY: 11)]
+            let plan = StitchPlan(inputs: inputs, slices: slices, size: PixelSize(width: 8, height: 24))
+            let tiles = try await StitchRenderer().preview(plan, to: directory, maxWidth: 8, tileHeight: 5) { tile in
+                // If later tiles reopen either source after its first use, the render fails.
+                if tile.sourceRows.lowerBound == 0 { try FileManager.default.removeItem(at: inputs[0].fileURL) }
+                if tile.sourceRows.contains(16) { try FileManager.default.removeItem(at: inputs[1].fileURL) }
+            }
+            #expect(tiles.map(\.sourceRows) == [0..<5, 5..<10, 10..<15, 15..<20, 20..<24])
+            let pixels = try tiles.flatMap { try ImageFiles.read($0.url).rgba }
+            #expect(pixels == Array(a.rgba[(2 * 32)..<(18 * 32)]) + b.rgba[(3 * 32)..<(11 * 32)])
+        }
+    }
+
+    @Test func interruptedTilePublicationRemovesEveryWrittenTile() async throws {
+        try await withDirectory { directory in
+            let plan = try singlePlan(rowImage(width: 8, height: 31), directory: directory)
+            let output = directory.appendingPathComponent("preview")
+            await #expect(throws: CancellationError.self) {
+                try await StitchRenderer().preview(plan, to: output, tileHeight: 5) { tile in
+                    #expect(FileManager.default.fileExists(atPath: tile.url.path))
+                    if tile.sourceRows.lowerBound == 5 { throw CancellationError() }
+                }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+        }
+    }
+
     @Test func exifOrientationIsNormalizedAtFullPixelResolution() throws {
         try withDirectory { directory in
             let bytes: [UInt8] = [

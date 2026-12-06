@@ -36,6 +36,8 @@ import StitchWorkflow
         #expect(session.phase == .ready)
         #expect(session.analysis?.pairs.first?.alignment?.offsetY == 120)
         #expect(session.previewTiles.isEmpty == false)
+        #expect(session.sourcePreviews.isEmpty)
+        await session.loadEditorPreviews()
         #expect(session.sourcePreviews.map(\.id) == session.inputs.map(\.id))
         await session.export()
         let file = try #require(session.exportedFiles.first)
@@ -71,6 +73,23 @@ import StitchWorkflow
         #expect(session.exportedFiles.count == 1)
     }
 
+    @Test func editorSignaturesFollowTheFileWhenAnInputIsReplaced() async throws {
+        let folder = try directory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let urls = ["first.png", "second.png"].map { folder.appendingPathComponent($0) }
+        let size = PixelSize(width: 128, height: 220)
+        let inputs = urls.map { ScreenshotInput(fileURL: $0, size: size) }
+        try ImageFiles.write(pattern(width: 128, height: 220), to: urls[0])
+        try ImageFiles.write(pattern(width: 128, height: 220, origin: 120), to: urls[1])
+        let worker = LocalStitchProcessor()
+        _ = try await worker.analyze(inputs, exclusions: [:], progress: nil)
+        #expect(try await worker.snapOffset(inputs[0], inputs[1], near: 124) == 120)
+        try ImageFiles.write(pattern(width: 128, height: 220, origin: 137), to: urls[1])
+        #expect(try await worker.snapOffset(inputs[0], inputs[1], near: 124) == 137)
+        try FileManager.default.removeItem(at: urls[1])
+        await #expect(throws: StitchFailure.self) { try await worker.manualAlignment(inputs[0], inputs[1], offsetY: 137) }
+    }
+
     @Test func identicalSourcesCollapseToSingleExactOutputAndParentIsPreserved() async throws {
         let folder = try directory()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -98,6 +117,7 @@ import StitchWorkflow
         let session = StitchSession(workingDirectory: folder)
         defer { session.clearSession() }
         await session.importFiles(paths)
+        await session.loadEditorPreviews()
         let id = try #require(session.inputs.last?.id)
         await session.remove(id)
         #expect(session.inputs.count == 1)

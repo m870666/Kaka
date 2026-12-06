@@ -11,6 +11,7 @@
 		0D7C191F3BFEDC7D3CF7C373 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4083E2090E3D0A42FD718BA9 /* Theme.swift */; };
 		1216F0AF9136C4C7A49041A2 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A91C1D8D64A56210275923 /* Support.swift */; };
 		15470EB72CB064C9241673ED /* ResultCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5030C4C7BE3FF4609A2F7BA /* ResultCard.swift */; };
+		185DA5B9A7A63771CE8E8463 /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF3677A5849E54DE813F813A /* Motion.swift */; };
 		389F1AA3ABE0CBE181FE4B77 /* CancellableContinuationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C22B3B67981FDD31C88EB76F /* CancellableContinuationTests.swift */; };
 		39E658475EF10840E4E91DBC /* PhotoLibraryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00320414EC48D1D1286AD741 /* PhotoLibraryService.swift */; };
 		59692AC53F140510A39D1375 /* LegalContent.json in Resources */ = {isa = PBXBuildFile; fileRef = 9E782E045804A283E39A9DBA /* LegalContent.json */; };
@@ -78,6 +79,7 @@
 		D5030C4C7BE3FF4609A2F7BA /* ResultCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultCard.swift; sourceTree = "<group>"; };
 		DB8A6DF4CBC3F5AE6CF065C8 /* ImageImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageImporter.swift; sourceTree = "<group>"; };
 		DE3C5C282F0452C72953A6E3 /* DemoPhotoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoPhotoLibrary.swift; sourceTree = "<group>"; };
+		DF3677A5849E54DE813F813A /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
 		E94C51718C662EAE17121F88 /* Kaka.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Kaka.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F0B2180298456159428F38D7 /* AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
 		F5BFF6A0C8699641901A0DE6 /* JunctionEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JunctionEditor.swift; sourceTree = "<group>"; };
@@ -138,6 +140,7 @@
 				86E38EF2EA18A90995F14D8C /* HomeView.swift */,
 				F5BFF6A0C8699641901A0DE6 /* JunctionEditor.swift */,
 				BB16DE01CE5C0111D56AEB30 /* LongImageViewer.swift */,
+				DF3677A5849E54DE813F813A /* Motion.swift */,
 				A930048899CB5B003FA1E9A6 /* ResultActions.swift */,
 				D5030C4C7BE3FF4609A2F7BA /* ResultCard.swift */,
 				C5632BD3C65FEEED4A2982DA /* SettingsView.swift */,
@@ -310,6 +313,7 @@
 				7B298A173374C45D447FF2C7 /* JunctionEditor.swift in Sources */,
 				7495EB8D057B1EDA99B5BC2E /* KakaApp.swift in Sources */,
 				6C59443C6DB697835D8CD85A /* LongImageViewer.swift in Sources */,
+				185DA5B9A7A63771CE8E8463 /* Motion.swift in Sources */,
 				39E658475EF10840E4E91DBC /* PhotoLibraryService.swift in Sources */,
 				61E5DDF46EB83AD9FD03CF7F /* ResultActions.swift in Sources */,
 				15470EB72CB064C9241673ED /* ResultCard.swift in Sources */,
@@ -344,6 +348,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -377,6 +382,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -390,6 +396,7 @@
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -404,7 +411,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Kaka/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Kaka;
@@ -418,7 +425,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.kaka;
 				SDKROOT = iphoneos;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
@@ -431,6 +438,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -464,6 +472,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -484,6 +493,7 @@
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -516,7 +526,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Kaka/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Kaka;
@@ -530,7 +540,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.kaka;
 				SDKROOT = iphoneos;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;

@@ -26,7 +26,8 @@ A long-screenshot stitcher for iPhone and iPad: take a few overlapping screensho
 
 - With Photos access, finds recent screenshots that belong to the same scrolling page and stitches them automatically; seams that cannot be aligned reliably are skipped
 - Matches very small overlaps using distinctive pixel rows, speeds up matching through parallel decoding and reuse of row features, and can preserve whole cards when content changes locally
-- Manual mode through the system photo picker: choose, reorder, crop and fine-tune seams, without granting access to the whole library
+- Recognizes overlaps around floating toolbars and the home indicator, restores reading order after upward scrolling, and reuses matches for unchanged screenshots when the app reopens
+- Select screenshots through the system photo picker without granting full library access. Reorder them, crop the result or drag a seam to snap it into alignment
 - All processing on the device; PNG and JPEG export, no watermark
 - Save to Photos or share through the system share sheet; afterwards, optionally delete the source screenshots, with confirmation first
 - Interface in Simplified Chinese, Traditional Chinese, English, Japanese, French, Korean and Spanish
@@ -76,6 +77,12 @@ Generate the synthetic samples (add `--english` for English text):
 swift run --package-path StitchCore StitchDemo Fixtures
 ```
 
+To evaluate the matcher, place one sequence of screenshots per folder under `Corpus/`. Number the images in capture order. An optional `truth.json` records the expected vertical offset in pixels for each adjacent pair, for example `{"offsets":[683,696]}`. Use `"none"` for a pair that should stay separate.
+
+```sh
+swift run --package-path StitchCore StitchEval run Corpus
+```
+
 ## Project structure
 
 | Path | Purpose |
@@ -87,6 +94,7 @@ swift run --package-path StitchCore StitchDemo Fixtures
 | `StitchCore/Sources/StitchCore` | Image decoding, overlap matching, seam computation, rendering and export |
 | `StitchCore/Sources/StitchWorkflow` | Recent-screenshot scanning, grouping, result list and editing sessions |
 | `StitchCore/Sources/StitchDemo` | Synthetic screenshots and expected stitch results |
+| `StitchCore/Sources/StitchEval` | Evaluate screenshot matches and benchmark stitching on local samples |
 | `StitchCore/Tests`, `KakaTests` | Stitching, workflow and app service tests |
 | `Fixtures` | Synthetic chat, article and list screenshots for tests and demos |
 | `Tools` | macOS service tests, icon generation and launch-time measurement |

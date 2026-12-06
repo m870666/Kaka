@@ -156,17 +156,20 @@ public struct DiscoverySignature: Sendable {
     /// Directly compare the few possible adjoining strips that the FFT minimum skips.
     /// A strip that disappears at preview scale is left for the native-height probe.
     private func shortHint(to other: Self, matcher: OverlapMatcher) throws -> ScrollHint {
-        let mask = MatchExclusion(top: matcher.stationary.top, bottom: matcher.stationary.bottom)
+        let mask = MatchExclusion(top: max(matcher.stationary.top, matcher.staticTop),
+                                  bottom: max(matcher.stationary.bottom, matcher.staticBottom))
         let body = rows.height - mask.top - mask.bottom
         let limit = min(body - 1, max(18, rows.height / 12))
-        guard limit >= 8 else { return .separate }
+        guard limit >= 6 else { return .separate }
         var candidates: [(offset: Int, score: Double)] = []
         for (a, b, sign) in [(self, other, 1), (other, self, -1)] {
             try Task.checkCancellation()
-            for overlap in 8...limit {
+            // Scoring excludes one Sobel border at either end. Six rows leave the
+            // four distinct vertical positions required by the texture check below.
+            for overlap in 6...limit {
                 let offset = body - overlap
                 guard let score = RowMatcher.score(a.plane, b.plane, offset: offset, firstMask: mask,
-                                                   secondMask: mask, minimumOverlap: 6),
+                                                   secondMask: mask, minimumOverlap: 4),
                       score.similarity >= 0.86, score.grayMAE <= 12 else { continue }
                 let textured = (score.start..<score.end).filter { !a.rows.isBlank($0) && !b.rows.isBlank($0 - offset) }
                 guard let first = textured.first, let last = textured.last, last - first >= 3 else { continue }

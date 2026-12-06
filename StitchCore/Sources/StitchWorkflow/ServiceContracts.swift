@@ -28,11 +28,17 @@ public struct ScreenshotAsset: Sendable, Hashable, Identifiable {
     }
 }
 
+extension ScreenshotAsset {
+    /// Names the stored pixels: an edit in Photos changes `modifiedAt`. Capture time and
+    /// neighbouring photos do not take part.
+    var contentKey: String {
+        "\(id.utf8.count):\(id)@\(modifiedAt?.timeIntervalSinceReferenceDate ?? 0)/\(size.width)x\(size.height)"
+    }
+}
+
 public struct ScreenshotGroup: Sendable, Equatable, Identifiable {
     public let assets: [ScreenshotAsset]
-    public var id: String {
-        assets.map { "\($0.id.utf8.count):\($0.id)@\($0.modifiedAt?.timeIntervalSinceReferenceDate ?? 0)/\($0.size.width)x\($0.size.height)" }.joined(separator: "|")
-    }
+    public var id: String { assets.map(\.contentKey).joined(separator: "|") }
     public var firstDate: Date? { assets.first?.createdAt }
     public var lastDate: Date? { assets.last?.createdAt }
     public init(assets: [ScreenshotAsset]) { self.assets = assets }
@@ -106,6 +112,79 @@ public final class MemoryHiddenScreenshots: HiddenScreenshotStoring, @unchecked 
     public func save(_ identifiers: Set<String>) { lock.withLock { self.identifiers = identifiers } }
 }
 
+/// Remembers how capture neighbours relate, so a cold start does not compare them again.
+/// Keys are the two screenshots' content keys, earlier capture first, joined by "|".
+public protocol DiscoveryHintStoring: Sendable {
+    func load() -> [String: ScrollHint]
+    func save(_ hints: [String: ScrollHint])
+}
+
+/// A JSON file in Caches: the system may reclaim it, which only costs a repeated comparison.
+public struct FileDiscoveryHints: DiscoveryHintStoring {
+    /// Raise whenever `DiscoverySignature` or `DiscoveryRowProbe` can reach a different
+    /// conclusion for the same two images. A file written with another version is ignored.
+    public static let algorithmVersion = 2
+
+    private struct File: Codable {
+        let version: Int
+        let hints: [String: Entry]
+    }
+    private struct Entry: Codable {
+        enum Kind: String, Codable { case separate, duplicate, scroll }
+        let kind: Kind
+        var offset: Int?
+        var radius: Int?
+
+        init(_ hint: ScrollHint) {
+            switch hint {
+            case .separate: kind = .separate
+            case .duplicate: kind = .duplicate
+            case .scroll(let offset, let radius): kind = .scroll; self.offset = offset; self.radius = radius
+            }
+        }
+        var hint: ScrollHint? {
+            switch kind {
+            case .separate: return .separate
+            case .duplicate: return .duplicate
+            case .scroll:
+                guard let offset, let radius, radius >= 0 else { return nil }
+                return .scroll(offset: offset, radius: radius)
+            }
+        }
+    }
+
+    private let url: URL
+    private let version: Int
+
+    public init(url: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("Kaka-DiscoveryHints.json"),
+                version: Int = FileDiscoveryHints.algorithmVersion) {
+        self.url = url
+        self.version = version
+    }
+
+    public func load() -> [String: ScrollHint] {
+        guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data),
+              file.version == version else { return [:] }
+        return file.hints.compactMapValues(\.hint)
+    }
+
+    public func save(_ hints: [String: ScrollHint]) {
+        guard let data = try? JSONEncoder().encode(File(version: version, hints: hints.mapValues(Entry.init))) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+}
+
+/// In-memory store for previews and tests.
+public final class MemoryDiscoveryHints: DiscoveryHintStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hints: [String: ScrollHint] = [:]
+    public init() {}
+    public func load() -> [String: ScrollHint] { lock.withLock { hints } }
+    public func save(_ hints: [String: ScrollHint]) { lock.withLock { self.hints = hints } }
+}
+
 public protocol StitchProcessing: Sendable {
     func analyze(_ inputs: [ScreenshotInput], exclusions: [UUID: MatchExclusion], progress: ProgressHandler?) async throws -> StitchAnalysis
     /// `autoOrder` lets the engine put screenshots in content order; false keeps the given order.
@@ -113,6 +192,9 @@ public protocol StitchProcessing: Sendable {
                  progress: ProgressHandler?) async throws -> StitchAnalysis
     func sourcePreviews(_ inputs: [ScreenshotInput], to directory: URL) async throws -> [PreviewTile]
     func preview(_ plan: StitchPlan, to directory: URL) async throws -> [PreviewTile]
+    /// Streaming processors may publish provisional tiles before returning the complete set.
+    func preview(_ plan: StitchPlan, to directory: URL,
+                 onTile: @escaping @Sendable (PreviewTile) async throws -> Void) async throws -> [PreviewTile]
     func export(_ plan: StitchPlan, to directory: URL, options: ExportOptions, progress: ProgressHandler?) async throws -> [ExportedFile]
     /// A confirmed alignment for a user-chosen offset, with the seam placed on agreeing rows.
     func manualAlignment(_ first: ScreenshotInput, _ second: ScreenshotInput, offsetY: Int) async throws -> PairAlignment
@@ -123,6 +205,10 @@ public protocol StitchProcessing: Sendable {
 }
 
 public extension StitchProcessing {
+    func preview(_ plan: StitchPlan, to directory: URL,
+                 onTile: @escaping @Sendable (PreviewTile) async throws -> Void) async throws -> [PreviewTile] {
+        try await preview(plan, to: directory)
+    }
     /// Allows lightweight test processors; the production worker provides actual source thumbnails.
     func sourcePreviews(_ inputs: [ScreenshotInput], to directory: URL) async throws -> [PreviewTile] { [] }
     func analyze(_ inputs: [ScreenshotInput], exclusions: [UUID: MatchExclusion], autoOrder: Bool,
@@ -154,7 +240,7 @@ public struct UnavailablePhotoLibrary: PhotoLibraryProviding {
 
 /// All CPU-heavy operations execute on this actor, not on the UI's MainActor.
 public actor LocalStitchProcessor: StitchProcessing {
-    private let engine = StitchEngine()
+    private let engine = StitchEngine(reusingEditorSignatures: true)
     private let renderer: StitchRenderer
     public init(limits: ExportLimits = ExportLimits()) { renderer = StitchRenderer(limits: limits) }
     public func analyze(_ inputs: [ScreenshotInput], exclusions: [UUID: MatchExclusion], progress: ProgressHandler?) async throws -> StitchAnalysis {
@@ -167,22 +253,26 @@ public actor LocalStitchProcessor: StitchProcessing {
     }
     /// Full-width tiles so the result is sharp on the screen and when zoomed.
     public func preview(_ plan: StitchPlan, to directory: URL) async throws -> [PreviewTile] {
-        try Task.checkCancellation()
-        return try await renderer.preview(plan, to: directory, maxWidth: 1_320, tileHeight: 2_048, format: .jpeg, quality: 0.9)
+        try await preview(plan, to: directory) { _ in }
+    }
+    public func preview(_ plan: StitchPlan, to directory: URL,
+                        onTile: @escaping @Sendable (PreviewTile) async throws -> Void) async throws -> [PreviewTile] {
+        try await renderer.preview(plan, to: directory, maxWidth: 1_320, tileHeight: 2_048,
+                                   format: .jpeg, quality: 0.9, onTile: onTile)
     }
     public func sourcePreviews(_ inputs: [ScreenshotInput], to directory: URL) async throws -> [PreviewTile] {
         try Task.checkCancellation()
         return try await renderer.sourcePreviews(inputs, to: directory, maxWidth: 1_320, format: .jpeg, quality: 0.9)
     }
-    public func manualAlignment(_ first: ScreenshotInput, _ second: ScreenshotInput, offsetY: Int) throws -> PairAlignment {
+    public func manualAlignment(_ first: ScreenshotInput, _ second: ScreenshotInput, offsetY: Int) async throws -> PairAlignment {
         try Task.checkCancellation()
         return try engine.manualAlignment(first, second, offsetY: offsetY)
     }
-    public func directJoin(_ first: ScreenshotInput, _ second: ScreenshotInput) throws -> PairAlignment {
+    public func directJoin(_ first: ScreenshotInput, _ second: ScreenshotInput) async throws -> PairAlignment {
         try Task.checkCancellation()
         return try engine.directJoin(first, second)
     }
-    public func snapOffset(_ first: ScreenshotInput, _ second: ScreenshotInput, near offset: Int) throws -> Int? {
+    public func snapOffset(_ first: ScreenshotInput, _ second: ScreenshotInput, near offset: Int) async throws -> Int? {
         try Task.checkCancellation()
         return try engine.snapOffset(first, second, near: offset)
     }

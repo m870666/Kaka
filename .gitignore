@@ -1,5 +1,6 @@
 # macOS
 .DS_Store
+._*
 
 # Xcode user-specific settings
 xcuserdata/
@@ -10,13 +11,17 @@ xcuserdata/
 # Xcode build artifacts
 build/
 DerivedData/
+TestResults/
 *.ipa
 *.dSYM
 *.dSYM.zip
 
 # Swift Package Manager
-.swiftpm/xcode/package.xcworkspace/xcuserdata/
+.swiftpm/
 .build/
+
+# Local screenshot collections for StitchEval
+/Corpus/
 
 # Temporary files
 *.log

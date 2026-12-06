@@ -70,12 +70,14 @@ public final class StitchLibrary {
     public init(photoLibrary: any PhotoLibraryProviding = UnavailablePhotoLibrary(),
                 processor: any StitchProcessing = LocalStitchProcessor(),
                 hiddenStore: any HiddenScreenshotStoring = MemoryHiddenScreenshots(),
+                discoveryHints: any DiscoveryHintStoring = MemoryDiscoveryHints(),
                 workingDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent("Kaka-Library")) {
         self.photoLibrary = photoLibrary
         self.processor = processor
         self.hiddenStore = hiddenStore
         self.workingDirectory = workingDirectory
-        discovery = RecentScreenshotDiscovery(photos: photoLibrary, directory: workingDirectory)
+        discovery = RecentScreenshotDiscovery(photos: photoLibrary, directory: workingDirectory,
+                                              hintStore: discoveryHints)
         hidden = hiddenStore.load()
     }
 
@@ -120,7 +122,12 @@ public final class StitchLibrary {
                     self.cards.append(card)
                     self.cards.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
                 }
-                if found.isEmpty && prepareFirst { self.focus(on: self.cards.first?.id) }
+                if found.isEmpty && prepareFirst {
+                    self.focus(on: self.cards.first?.id)
+                    // At cold start the queue contains only the visible card. Resume the
+                    // historical scan once its preview has finished, including on failure.
+                    if self.cards.count == 1 { await self.worker?.value }
+                }
                 found.insert(group.id)
             }
             guard refreshID == request, !Task.isCancelled else { return }

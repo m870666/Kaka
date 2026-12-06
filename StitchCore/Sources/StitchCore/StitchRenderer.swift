@@ -20,10 +20,11 @@ public struct StitchRenderer: Sendable {
         let operation = UUID().uuidString
         do {
             progress?(ProcessingProgress(stage: .exporting, completed: 0, total: canvases.count))
+            var source: (id: UUID, image: RasterImage)?
             for (index, canvas) in canvases.enumerated() {
                 try Task.checkCancellation()
                 let image = try render(plan, layout: layout, outputSize: canvas.totalSize,
-                                       outputRows: canvas.outputRows)
+                                       outputRows: canvas.outputRows, cachedSource: &source)
                 let suffix = options.format == .png ? "png" : "jpg"
                 let url = directory.appendingPathComponent("stitch-\(operation)-\(index + 1).\(suffix)")
                 try ImageFiles.write(image, to: url, format: options.format, jpegQuality: options.jpegQuality)
@@ -43,6 +44,16 @@ public struct StitchRenderer: Sendable {
     public func preview(_ plan: StitchPlan, to directory: URL,
                         maxWidth: Int = 480, tileHeight: Int = 2048,
                         format: ExportFormat = .png, quality: Double = 0.9) async throws -> [PreviewTile] {
+        try await preview(plan, to: directory, maxWidth: maxWidth, tileHeight: tileHeight,
+                          format: format, quality: quality, onTile: nil)
+    }
+
+    /// Delivers each written tile in display order. A failed or cancelled render removes
+    /// every file from this operation, including tiles already reported to the caller.
+    public func preview(_ plan: StitchPlan, to directory: URL,
+                        maxWidth: Int = 480, tileHeight: Int = 2048,
+                        format: ExportFormat = .png, quality: Double = 0.9,
+                        onTile: (@Sendable (PreviewTile) async throws -> Void)?) async throws -> [PreviewTile] {
         try Task.checkCancellation()
         try validateLimits()
         guard maxWidth > 0, tileHeight > 0 else {
@@ -59,43 +70,41 @@ public struct StitchRenderer: Sendable {
                                     limits.maxCanvasBytes / (width * 4))
         guard maximumTileHeight > 0 else { throw StitchFailure(.resourceLimitExceeded) }
         try prepareDirectory(directory)
-        var rowRanges: [Range<Int>] = []
-        var start = 0
-        while start < height {
-            try Task.checkCancellation()
-            let end = start + min(maximumTileHeight, height - start)
-            rowRanges.append(start..<end)
-            start = end
-        }
-        let ranges = rowRanges
-        // Tiles are independent renders; two in flight bound peak memory while overlapping
-        // source decoding with row copies.
+        // Decode sources in order. While a bounded tile is encoding, the next one
+        // can be filled from the same source. Large canvases use a single buffer.
         let operation = UUID().uuidString
-        let results = await boundedSettledResults(count: ranges.count, concurrency: 2) { index in
-            do {
-                let rows = ranges[index]
-                let image = try self.render(plan, layout: layout, outputSize: outputSize, outputRows: rows)
-                let url = directory.appendingPathComponent("preview-\(operation)-\(index + 1).\(format == .png ? "png" : "jpg")")
-                try ImageFiles.write(image, to: url, format: format, jpegQuality: quality)
-                let sourceStart = Self.scaledFloor(rows.lowerBound, numerator: plan.size.height, denominator: height)
-                let sourceEnd = rows.upperBound == height ? plan.size.height
-                    : Self.scaledFloor(rows.upperBound, numerator: plan.size.height, denominator: height)
-                return .success(PreviewTile(url: url, size: image.size, sourceRows: sourceStart..<sourceEnd))
-            } catch {
-                return .failure(error)
-            }
-        }
+        let overlapEncoding = maximumTileHeight <= limits.maxCanvasBytes / (width * 8)
+        var source: (id: UUID, image: RasterImage)?
         var tiles: [PreviewTile] = []
         do {
-            for result in results {
-                try Task.checkCancellation()
-                tiles.append(try result.get())
+            try await withThrowingTaskGroup(of: Void.self) { writer in
+                var start = 0
+                while start < height {
+                    try Task.checkCancellation()
+                    if !overlapEncoding { try await writer.waitForAll() }
+                    let end = start + min(maximumTileHeight, height - start)
+                    let image = try autoreleasepool {
+                        try render(plan, layout: layout, outputSize: outputSize, outputRows: start..<end, cachedSource: &source)
+                    }
+                    let url = directory.appendingPathComponent("preview-\(operation)-\(tiles.count + 1).\(format == .png ? "png" : "jpg")")
+                    let lo = Self.scaledFloor(start, numerator: plan.size.height, denominator: height)
+                    let hi = Self.scaledFloor(end, numerator: plan.size.height, denominator: height)
+                    let tile = PreviewTile(url: url, size: image.size, sourceRows: lo..<hi)
+                    if overlapEncoding { try await writer.waitForAll() }
+                    tiles.append(tile)
+                    writer.addTask {
+                        try autoreleasepool { try ImageFiles.write(image, to: url, format: format, jpegQuality: quality) }
+                        try await onTile?(tile)
+                        try Task.checkCancellation()
+                    }
+                    start = end
+                }
+                try await writer.waitForAll()
             }
+            try Task.checkCancellation()
             return tiles
         } catch {
-            for result in results {
-                if let tile = try? result.get() { try? FileManager.default.removeItem(at: tile.url) }
-            }
+            for tile in tiles { try? FileManager.default.removeItem(at: tile.url) }
             throw error
         }
     }
@@ -207,7 +216,7 @@ public struct StitchRenderer: Sendable {
     }
 
     private func render(_ plan: StitchPlan, layout: [LayoutSlice], outputSize: PixelSize,
-                        outputRows: Range<Int>) throws -> RasterImage {
+                        outputRows: Range<Int>, cachedSource: inout (id: UUID, image: RasterImage)?) throws -> RasterImage {
         try Task.checkCancellation()
         let canvasSize = PixelSize(width: outputSize.width, height: outputRows.count)
         guard fits(canvasSize) else { throw StitchFailure(.exportLimitExceeded) }
@@ -222,10 +231,14 @@ public struct StitchRenderer: Sendable {
                                           denominator: plan.size.height))
             guard end > start else { continue }
             try autoreleasepool {
-                let source = outputSize.width < entry.input.size.width
-                    ? try ImageFiles.thumbnail(entry.input.fileURL, maxWidth: outputSize.width,
-                                               expectedSize: entry.input.size)
-                    : try ImageFiles.read(entry.input.fileURL)
+                if cachedSource?.id != entry.input.id {
+                    cachedSource = nil
+                    let image = outputSize.width < entry.input.size.width
+                        ? try ImageFiles.thumbnail(entry.input.fileURL, maxWidth: outputSize.width, expectedSize: entry.input.size)
+                        : try ImageFiles.read(entry.input.fileURL)
+                    cachedSource = (entry.input.id, image)
+                }
+                guard let source = cachedSource?.image else { throw StitchFailure(.invalidImage) }
                 guard source.width > 0, source.height > 0 else { throw StitchFailure(.invalidImage) }
                 if outputSize.width == entry.input.size.width, source.size != entry.input.size {
                     throw StitchFailure(.invalidImage, detail: "The source image changed after import.")

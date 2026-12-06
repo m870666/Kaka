@@ -167,6 +167,15 @@ struct AlgorithmTests {
         #expect(analysis.pairs[0].issue?.code == .reversedOrder)
     }
 
+    @Test func upwardCaptureKeepsTheFirstScreenshotAtEachDuplicatePosition() async throws {
+        let fixture = try SyntheticFixture(positions: [417, 203, 203, 0], changingClock: true)
+        defer { fixture.cleanUp() }
+        let analysis = try await StitchEngine().analyze(fixture.inputs)
+        #expect(analysis.inputs == [fixture.inputs[3], fixture.inputs[1], fixture.inputs[0]])
+        #expect(analysis.skippedDuplicateIDs == [fixture.inputs[2].id])
+        #expect(analysis.pairs.map { $0.alignment?.offsetY } == [203, 214])
+    }
+
     @Test func refusesMissingOverlapAndOffersDirectJoin() async throws {
         let gap = try SyntheticFixture(positions: [0, 900])
         defer { gap.cleanUp() }

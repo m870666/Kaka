@@ -70,6 +70,33 @@ private actor RegressionSavingLibrary: PhotoLibraryProviding {
     }
 }
 
+private actor HeldPreviewProcessor: StitchProcessing {
+    let gate = RegressionGate()
+    private var holdFirst = true
+
+    func analyze(_ inputs: [ScreenshotInput], exclusions: [UUID: MatchExclusion], progress: ProgressHandler?) -> StitchAnalysis {
+        regressionAnalysis(inputs)
+    }
+    func preview(_ plan: StitchPlan, to directory: URL) -> [PreviewTile] { [] }
+    func preview(_ plan: StitchPlan, to directory: URL,
+                 onTile: @escaping @Sendable (PreviewTile) async throws -> Void) async throws -> [PreviewTile] {
+        let middle = plan.size.height / 2
+        let tiles = [0..<middle, middle..<plan.size.height].map { rows in
+            PreviewTile(url: directory.appendingPathComponent("\(rows.lowerBound).png"),
+                        size: PixelSize(width: plan.size.width, height: rows.count), sourceRows: rows)
+        }
+        try await onTile(tiles[0])
+        if holdFirst {
+            holdFirst = false
+            await gate.hold()
+        }
+        try await onTile(tiles[1])
+        return tiles
+    }
+    func export(_ plan: StitchPlan, to directory: URL, options: ExportOptions,
+                progress: ProgressHandler?) -> [ExportedFile] { [] }
+}
+
 private actor RegressionDiscoveryLibrary: PhotoLibraryProviding {
     let gate: RegressionGate
     init(gate: RegressionGate) { self.gate = gate }
@@ -115,6 +142,42 @@ private struct RegressionMalformedProcessor: StitchProcessing {
 
 @Suite("Workflow regressions")
 @MainActor struct WorkflowRegressionTests {
+    @Test func aSupersededPreviewCannotAppendItsRemainingTiles() async {
+        let processor = HeldPreviewProcessor()
+        let session = StitchSession(processor: processor)
+        defer { session.clearSession() }
+        let first = Task { await regressionImport(session) }
+        await processor.gate.waitUntilHeld()
+        #expect(session.previewTiles.count == 1)
+        #expect(!session.canExport)
+        session.cancel()
+        #expect(session.previewTiles.isEmpty)
+        await session.rebuildPreview()
+        let complete = session.previewTiles
+        #expect(complete.count == 2 && session.canExport)
+        await processor.gate.release()
+        await first.value
+        #expect(session.previewTiles == complete)
+    }
+
+    @Test func coldDiscoveryYieldsToTheVisibleCardBeforeImportingOlderGroups() async {
+        let now = Date()
+        func asset(_ id: String, _ secondsAgo: Double) -> ScreenshotAsset {
+            ScreenshotAsset(id: id, size: DiscoveryTestImages.size, createdAt: now.addingTimeInterval(-secondsAgo))
+        }
+        let photos = LibraryPhotos(assets: [asset("old0", 3602), asset("old1", 3601), asset("new0", 2), asset("new1", 1)])
+        let processor = HeldPreviewProcessor()
+        let library = StitchLibrary(photoLibrary: photos, processor: processor)
+        let discovery = Task { await library.refresh(now: now, prepareFirst: true) }
+        await processor.gate.waitUntilHeld()
+        #expect(await photos.imports == [["new0", "new1"]])
+        #expect(library.cards.first?.session.previewTiles.count == 1)
+        await processor.gate.release()
+        await discovery.value
+        #expect(await photos.imports == [["new0", "new1"], ["old0", "old1"]])
+        #expect(library.cards.first?.session.canExport == true)
+    }
+
     @Test func cancelledReorderCannotPublishOrRebuildThePreviousOrder() async throws {
         let gate = RegressionGate()
         let session = StitchSession(processor: RegressionProcessor(gate: gate, heldCall: 2))

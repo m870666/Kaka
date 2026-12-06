@@ -3,7 +3,7 @@ import Foundation
 extension PixelSize {
     /// Two ordinary phone rasters fit within 32 MB of decoded RGBA. Decode larger
     /// sources serially so ImageIO's temporary buffers do not peak together.
-    var allowsParallelDecode: Bool { pixelCount.map { $0 <= 4_000_000 } == true }
+    package var allowsParallelDecode: Bool { pixelCount.map { $0 <= 4_000_000 } == true }
 }
 
 /// Runs `work` once per index with bounded in-flight concurrency and returns every settled

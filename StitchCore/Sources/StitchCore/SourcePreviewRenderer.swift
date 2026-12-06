@@ -8,8 +8,8 @@ public extension StitchRenderer {
             throw StitchFailure(.invalidAdjustment)
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Thumbnails are independent decodes; two in flight bound peak memory.
-        let results = await boundedSettledResults(count: inputs.count, concurrency: 2) { index in
+        let concurrency = inputs.allSatisfy { $0.size.allowsParallelDecode } ? 2 : 1
+        let results = await boundedSettledResults(count: inputs.count, concurrency: concurrency) { index in
             do {
                 try Task.checkCancellation()
                 let input = inputs[index]

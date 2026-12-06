@@ -30,13 +30,16 @@ struct ScenarioTests {
         func cleanUp() { try? FileManager.default.removeItem(at: directory) }
 
         /// A screenshot scrolled to `scroll`, with the given status-bar clock and optional edit.
-        func frame(scroll: Int, clock: UInt8 = 0, edit: ((inout [UInt8], Int) -> Void)? = nil) throws -> ScreenshotInput {
+        /// Without a bar, the page itself fills that part of the screen.
+        func frame(scroll: Int, clock: UInt8 = 0, viewportHeight: Int = ScenarioTests.height,
+                   topBar: Bool = true, bottomBar: Bool = true,
+                   edit: ((inout [UInt8], Int) -> Void)? = nil) throws -> ScreenshotInput {
             let width = expected.width
-            var rgba = [UInt8](repeating: 0, count: width * ScenarioTests.height * 4)
-            for y in 0..<ScenarioTests.height {
+            var rgba = [UInt8](repeating: 0, count: width * viewportHeight * 4)
+            for y in 0..<viewportHeight {
                 let (source, row): (RasterImage, Int)
-                if y < ScenarioTests.top { (source, row) = (first, y) }
-                else if y >= ScenarioTests.height - ScenarioTests.bottom { (source, row) = (last, y) }
+                if topBar, y < ScenarioTests.top { (source, row) = (first, y) }
+                else if bottomBar, y >= viewportHeight - ScenarioTests.bottom { (source, row) = (last, last.height - viewportHeight + y) }
                 else { (source, row) = (expected, ScenarioTests.top + scroll + y - ScenarioTests.top) }
                 let from = row * width * 4
                 rgba.replaceSubrange((y * width * 4)..<((y + 1) * width * 4), with: source.rgba[from..<(from + width * 4)])
@@ -46,7 +49,7 @@ struct ScenarioTests {
             }
             edit?(&rgba, width)
             let url = directory.appendingPathComponent("\(UUID().uuidString).png")
-            let image = try RasterImage(width: width, height: ScenarioTests.height, rgba: rgba)
+            let image = try RasterImage(width: width, height: viewportHeight, rgba: rgba)
             try ImageFiles.write(image, to: url)
             return ScreenshotInput(fileURL: url, size: image.size)
         }
@@ -73,6 +76,12 @@ struct ScenarioTests {
         let b = try scene.frame(scroll: ScenarioTests.body - overlap, clock: 70)
         let analysis = try await StitchEngine().analyze([a, b])
         #expect(analysis.inputs.count == 2)
+        // The last 40 rows of the chat hold nothing but a small time label. A narrow piece
+        // of interface recurs from one message to the next, so it does not place a screenshot.
+        if name == "chat", overlap == 40 {
+            #expect(analysis.pairs.first?.alignment == nil)
+            return
+        }
         let alignment = try #require(analysis.pairs.first?.alignment)
         #expect(alignment.offsetY == ScenarioTests.body - overlap)
     }
@@ -127,6 +136,34 @@ struct ScenarioTests {
         #expect(try ImageFiles.read(file.url).rgba == scene.expected.rgba)
     }
 
+    @Test(arguments: [false, true])
+    func aFloatingButtonOrAnExpandedBottomBarLeavesCleanDocumentPixels(fullBar: Bool) async throws {
+        let scene = try Scene("article")
+        defer { scene.cleanUp() }
+        let dirtyEnd = Self.height - Self.bottom
+        let dirtyStart = dirtyEnd - 100
+        let first = try scene.frame(scroll: 0) { bytes, width in
+            for y in dirtyStart..<dirtyEnd {
+                let dy = y - dirtyStart - 50
+                let radius = Int(sqrt(Double(2500 - dy * dy)))
+                let x = fullBar ? 0 : width - 70 - radius
+                let w = fullBar ? width : 2 * radius
+                SyntheticFixture.fill(&bytes, width: width, x: x, y: y, w: w, h: 1, color: [84, 91, 222, 255])
+            }
+        }
+        let second = try scene.frame(scroll: 683)
+        let analysis = try await StitchEngine().analyze([first, second])
+        let alignment = try #require(analysis.pairs.first?.alignment)
+        #expect(alignment.offsetY == 683)
+        #expect(alignment.seamY <= dirtyStart)
+        let plan = try StitchPlanBuilder.build(analysis)
+        let file = try #require(StitchRenderer().export(plan, to: scene.directory).first)
+        let stride = scene.expected.width * 4
+        let wanted = Array(scene.expected.rgba.prefix((Self.height + 683 - Self.bottom) * stride))
+            + scene.last.rgba.suffix(Self.bottom * stride)
+        #expect(try ImageFiles.read(file.url).rgba == wanted)
+    }
+
     @Test(arguments: [16, 24])
     func recurringBubblesCannotReverseAShortChatOverlap(overlap: Int) async throws {
         let scene = try Scene("chat")
@@ -150,6 +187,19 @@ struct ScenarioTests {
         let alignment = try #require(analysis.pairs.first?.alignment)
         #expect(alignment.offsetY == offset)
         #expect(alignment.seamY == Self.height - Self.bottom - 1)
+    }
+
+    @Test func aGapBetweenRecurringChatBubblesCannotReverseTheScreens() async throws {
+        let scene = try Scene("chat")
+        defer { scene.cleanUp() }
+        let a = try scene.frame(scroll: 173, viewportHeight: 1272)
+        let b = try scene.frame(scroll: 1182, viewportHeight: 1272)
+        let result = try await StitchEngine().analyze([a, b])
+        #expect(result.inputs == [a, b])
+        #expect(result.pairs.first?.alignment == nil)
+        let native = try NativeScrollFrame(a).verify(.scroll(offset: -731, radius: 4), to: NativeScrollFrame(b))
+        if case .separate = native { return }
+        Issue.record("Native verification must reject the repeated bubble even with a misleading hint")
     }
 
     @Test(arguments: ["chat", "article", "list"])

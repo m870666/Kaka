@@ -13,6 +13,7 @@ let package = Package(
         .target(name: "StitchCore"),
         .target(name: "StitchWorkflow", dependencies: ["StitchCore"]),
         .executableTarget(name: "StitchDemo", dependencies: ["StitchCore"]),
+        .executableTarget(name: "StitchEval", dependencies: ["StitchCore"]),
         .testTarget(name: "StitchCoreTests", dependencies: ["StitchCore"]),
         .testTarget(name: "StitchWorkflowTests", dependencies: ["StitchCore", "StitchWorkflow"])
     ],

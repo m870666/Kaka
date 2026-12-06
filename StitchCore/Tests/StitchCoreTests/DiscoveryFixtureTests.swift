@@ -57,6 +57,40 @@ struct DiscoveryFixtureTests {
         #expect(alignment.offsetY == 373)
     }
 
+    @Test func veryDifferentThumbnailsCanShareOneDistinctiveNativeRow() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let size = PixelSize(width: 768, height: 960)
+        func shot(bright: Bool) throws -> ScreenshotInput {
+            var bytes = [UInt8](repeating: 255, count: size.width * size.height * 4)
+            let edge = bright ? 0 : size.height - 1
+            for y in 0..<size.height {
+                for x in 0..<size.width {
+                    let i = (y * size.width + x) * 4
+                    let value: UInt8 = y == edge ? UInt8((x / 4 * 37) % 251) : (bright ? 245 : 12)
+                    bytes[i] = value; bytes[i + 1] = value; bytes[i + 2] = value
+                }
+            }
+            let url = folder.appendingPathComponent(bright ? "light.png" : "dark.png")
+            try ImageFiles.write(RasterImage(width: size.width, height: size.height, rgba: bytes), to: url)
+            return ScreenshotInput(fileURL: url, size: size)
+        }
+        let a = try shot(bright: false), b = try shot(bright: true)
+        #expect(try signature(a).relation(to: signature(b)) == .separate)
+        func probe(_ input: ScreenshotInput) throws -> DiscoveryRowProbe {
+            let source = try #require(CGImageSourceCreateWithURL(input.fileURL as CFURL, nil))
+            return try DiscoveryRowProbe(image: #require(CGImageSourceCreateImageAtIndex(source, 0, nil)), original: size)
+        }
+        let hint = try probe(a).relation(to: probe(b))
+        let verified = try NativeScrollFrame(a).verify(hint, to: NativeScrollFrame(b))
+        guard case .aligned(false, let alignment, _) = verified else {
+            Issue.record("Discarding this dark/light pair would lose a verified one-row overlap")
+            return
+        }
+        #expect(alignment.offsetY == size.height - 1)
+    }
+
     private func signature(_ input: ScreenshotInput) throws -> DiscoverySignature {
         let size = DiscoverySignature.thumbnailSize(for: input.size)
         let source = try #require(CGImageSourceCreateWithURL(input.fileURL as CFURL, nil))

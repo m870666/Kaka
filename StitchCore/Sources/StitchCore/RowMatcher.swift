@@ -259,14 +259,15 @@ enum RowMatcher {
         let edgeCorrelation = correlation(first.edge, second.edge, aSums: first.edgeSums, bSums: second.edgeSums,
                                           aSquares: first.edgeSquares, bSquares: second.edgeSquares)
         var difference = 0.0
-        // Sample every fourth row here; original RGBA is checked after selecting.
+        let span = end - start
+        let step = span < 32 ? 1 : (span < 96 ? 2 : 4)
         var scratch = [Float](repeating: 0, count: first.width)
         first.gray.withUnsafeBufferPointer { a in
             second.gray.withUnsafeBufferPointer { b in
                 scratch.withUnsafeMutableBufferPointer { buffer in
                     let d = buffer.baseAddress!
                     let length = vDSP_Length(first.width)
-                    for y in stride(from: start, to: end, by: 4) {
+                    for y in stride(from: start, to: end, by: step) {
                         let aRow = a.baseAddress! + y * first.width
                         let bRow = b.baseAddress! + (y - offset) * second.width
                         vDSP_vsub(bRow, 1, aRow, 1, d, 1, length)
@@ -278,7 +279,7 @@ enum RowMatcher {
                 }
             }
         }
-        let sampleRows = (end - start + 3) / 4
+        let sampleRows = (span + step - 1) / step
         return Score(similarity: 0.65 * edgeCorrelation + 0.35 * grayCorrelation,
                      grayMAE: difference / Double(sampleRows * first.width), start: start, end: end)
     }

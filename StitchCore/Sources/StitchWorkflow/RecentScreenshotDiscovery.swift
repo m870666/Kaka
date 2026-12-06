@@ -41,6 +41,7 @@ actor RecentScreenshotDiscovery {
     private struct Pair: Hashable {
         let first: ScreenshotAsset
         let second: ScreenshotAsset
+        var storageKey: String { first.contentKey + "|" + second.contentKey }
     }
     private struct Feature {
         let signature: DiscoverySignature
@@ -49,14 +50,19 @@ actor RecentScreenshotDiscovery {
     }
     private let photos: any PhotoLibraryProviding
     private let directory: URL
+    private let hintStore: any DiscoveryHintStoring
+    /// What the store holds; nil until the first scan reads it.
+    private var storedHints: [String: ScrollHint]?
     private var request = UUID()
     private var features: [ScreenshotAsset: Feature] = [:]
     private var hints: [Pair: ScrollHint] = [:]
     private var originals: [ScreenshotAsset: ScreenshotInput] = [:]
     private var verified: [Pair: VerifiedScroll] = [:]
 
-    init(photos: any PhotoLibraryProviding, directory: URL) {
+    init(photos: any PhotoLibraryProviding, directory: URL,
+         hintStore: any DiscoveryHintStoring = MemoryDiscoveryHints()) {
         self.photos = photos
+        self.hintStore = hintStore
         self.directory = directory.appendingPathComponent("Discovery-" + UUID().uuidString)
     }
 
@@ -65,7 +71,7 @@ actor RecentScreenshotDiscovery {
     func cachedThumbnail(for asset: ScreenshotAsset) -> CGImage? { features[asset]?.thumbnail }
 
     func scan(_ windows: [ScreenshotGroup], latestParts: Set<String> = [],
-              publish: @MainActor @Sendable (DiscoveredGroup) throws -> Void) async throws {
+              publish: @MainActor @Sendable (DiscoveredGroup) async throws -> Void) async throws {
         let token = UUID()
         request = token
         let visible = Set(windows.flatMap(\.assets))
@@ -74,6 +80,13 @@ actor RecentScreenshotDiscovery {
             zip(group.assets, group.assets.dropFirst()).map { Pair(first: $0, second: $1) }
         })
         hints = hints.filter { neighbours.contains($0.key) }
+        let stored = storedHints ?? hintStore.load()
+        storedHints = stored
+        if !stored.isEmpty {
+            for pair in neighbours where hints[pair] == nil { hints[pair] = stored[pair.storageKey] }
+        }
+        // Also runs when this scan is cancelled or replaced, so finished comparisons are kept.
+        defer { saveHints() }
         verified = verified.filter { neighbours.contains($0.key) }
         for (asset, input) in originals where !visible.contains(asset) {
             try? FileManager.default.removeItem(at: input.fileURL)
@@ -91,7 +104,13 @@ actor RecentScreenshotDiscovery {
                 if i >= 0 {
                     let pair = Pair(first: assets[i], second: assets[i + 1])
                     if hints[pair] == nil {
-                        let batch = assets[max(0, i - 2)...(i + 1)].filter { features[$0] == nil && !unavailable.contains($0) }
+                        // Read ahead only for neighbours that still have to be compared.
+                        var wanted: Set<Int> = [i, i + 1]
+                        for k in max(0, i - 2)..<i where hints[Pair(first: assets[k], second: assets[k + 1])] == nil {
+                            wanted.formUnion([k, k + 1])
+                        }
+                        let batch = (max(0, i - 2)...(i + 1)).filter(wanted.contains).map { assets[$0] }
+                            .filter { features[$0] == nil && !unavailable.contains($0) }
                         if !batch.isEmpty {
                             let missing = try await loadFeatures(batch, retaining: [pair.first, pair.second], token: token)
                             unavailable.formUnion(missing)
@@ -133,6 +152,14 @@ actor RecentScreenshotDiscovery {
         try check(token)
     }
 
+    /// Keeps only pairs that are still neighbours; `hints` was already narrowed to those.
+    private func saveHints() {
+        let current = Dictionary(hints.map { ($0.key.storageKey, $0.value) }, uniquingKeysWith: { first, _ in first })
+        guard current != storedHints else { return }
+        storedHints = current
+        hintStore.save(current)
+    }
+
     private func check(_ token: UUID) throws {
         try Task.checkCancellation()
         guard request == token else { throw CancellationError() }
@@ -151,11 +178,19 @@ actor RecentScreenshotDiscovery {
         let detail = DiscoveryInterval("Native row probe")
         defer { detail.end() }
         let missing = [pair.first, pair.second].filter { features[$0]?.probe == nil }
-        await withTaskGroup(of: (ScreenshotAsset, DiscoveryRowProbe?).self) { group in
-            for asset in missing {
-                group.addTask { [photos] in (asset, await photos.discoveryRowProbe(for: asset)) }
+        if missing.count == 2 && missing.allSatisfy({ $0.size.allowsParallelDecode }) {
+            async let first = photos.discoveryRowProbe(for: missing[0])
+            async let second = photos.discoveryRowProbe(for: missing[1])
+            let probes = await [first, second]
+            try check(token)
+            for (asset, probe) in zip(missing, probes) {
+                features[asset]?.probe = probe
+                if probe == nil { missingProbes.insert(asset) }
             }
-            for await (asset, probe) in group where token == request {
+        } else {
+            for asset in missing {
+                let probe = await photos.discoveryRowProbe(for: asset)
+                try check(token)
                 features[asset]?.probe = probe
                 if probe == nil { missingProbes.insert(asset) }
             }

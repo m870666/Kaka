@@ -40,7 +40,7 @@ struct KakaApp: App {
         }
         #endif
         return StitchLibrary(photoLibrary: PhotoLibraryService(), hiddenStore: UserDefaultsHiddenScreenshots(),
-                             workingDirectory: directory)
+                             discoveryHints: FileDiscoveryHints(), workingDirectory: directory)
     }
 
     var body: some Scene {

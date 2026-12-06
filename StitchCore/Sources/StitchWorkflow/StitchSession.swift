@@ -59,7 +59,8 @@ public final class StitchSession {
     @ObservationIgnored private var discoveryID: UUID?
     @ObservationIgnored private lazy var discovery = RecentScreenshotDiscovery(photos: photoLibrary, directory: workingDirectory)
     @ObservationIgnored private var recentAnalyses: [String: StitchAnalysis] = [:]
-    @ObservationIgnored private var deferSourcePreviews = false
+    @ObservationIgnored private var editorNeedsSources = false
+    @ObservationIgnored private var sourcePreviewJob: (inputs: [ScreenshotInput], folder: URL, task: Task<Void, Error>)?
     @ObservationIgnored private var history: [Snapshot] = []
     @ObservationIgnored private var automaticSnapshot: Snapshot?
 
@@ -177,7 +178,6 @@ public final class StitchSession {
     /// Adapter entry point. The loader must copy files to the supplied owned directory, in selection order.
     public func importScreenshots(using loader: @escaping @MainActor (URL, ProgressHandler?) async throws -> [ScreenshotInput]) async {
         await perform(starting: .importing) { token, handler in
-            self.deferSourcePreviews = false
             self.clearPresentation()
             self.history = []; self.canUndo = false; self.automaticSnapshot = nil
             self.matchExclusions = [:]; self.outputCrop = OutputCrop(); self.orderIsManual = false
@@ -217,24 +217,47 @@ public final class StitchSession {
         clearPresentation()
         history = []; canUndo = false; matchExclusions = [:]; outputCrop = OutputCrop(); orderIsManual = false
         inputs = owned.inputs; analysis = owned; automaticSnapshot = snapshot(); phase = .idle
-        deferSourcePreviews = true
     }
 
     public func loadEditorPreviews() async {
         guard !inputs.isEmpty else { return }
-        deferSourcePreviews = false
+        editorNeedsSources = true
+        let token = revision
+        do { try await loadMissingSourcePreviews(token: token) }
+        catch is CancellationError { return }
+        catch { if token == revision && !phase.isBusy { report(error) } }
+    }
+
+    private func loadMissingSourcePreviews(token: UInt64) async throws {
+        try checkCurrent(token)
         let wanted = inputs
+        if let job = sourcePreviewJob, job.inputs == wanted {
+            try await job.task.value
+            try checkCurrent(token)
+            return
+        }
         let existing = Set(sourcePreviews.map(\.id))
         let missing = wanted.filter { !existing.contains($0.id) }
         guard !missing.isEmpty else { return }
-        do {
-            let tiles = try await processor.sourcePreviews(missing, to: directory("Sources", token: revision))
-            try Task.checkCancellation()
-            guard wanted == inputs else { return }
-            let known = Set(sourcePreviews.map(\.id))
-            sourcePreviews += tiles.filter { !known.contains($0.id) }
-        } catch is CancellationError { return }
-        catch { if wanted == inputs && !phase.isBusy { report(error) } }
+        let folder = directory("Sources", token: token)
+        sourcePreviewJob?.task.cancel()
+        let task = Task {
+            defer { if sourcePreviewJob?.folder == folder { sourcePreviewJob = nil } }
+            do {
+                let tiles = try await processor.sourcePreviews(missing, to: folder)
+                try checkCurrent(token)
+                guard wanted == inputs else { throw CancellationError() }
+                var byID = Dictionary(uniqueKeysWithValues: sourcePreviews.map { ($0.id, $0) })
+                for tile in tiles where byID[tile.id] == nil { byID[tile.id] = tile }
+                sourcePreviews = wanted.compactMap { byID[$0.id] }
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+        }
+        sourcePreviewJob = (wanted, folder, task)
+        try await task.value
+        try checkCurrent(token)
     }
 
     public func importFiles(_ urls: [URL]) async {
@@ -428,6 +451,8 @@ public final class StitchSession {
 
     public func cancel() {
         guard phase != .saving else { return }
+        if phase == .analyzing { previewTiles = [] }
+        sourcePreviewJob?.task.cancel(); sourcePreviewJob = nil
         revision &+= 1; discoveryID = nil; operation?.cancel(); operation = nil; progress = nil
         phase = plan != nil ? .ready : (inputs.isEmpty ? .idle : .needsAdjustment)
     }
@@ -463,6 +488,8 @@ public final class StitchSession {
     private func perform(starting phase: SessionPhase, invalidateExport: Bool = true,
                          body: @escaping @MainActor (UInt64, @escaping ProgressHandler) async throws -> Void) async {
         guard self.phase != .saving else { return }
+        if self.phase == .analyzing { previewTiles = [] }
+        sourcePreviewJob?.task.cancel(); sourcePreviewJob = nil
         operation?.cancel(); discoveryID = nil; revision &+= 1
         let token = revision
         self.phase = phase; progress = nil; issues = []; savedFileCount = 0
@@ -504,15 +531,19 @@ public final class StitchSession {
 
     private func analyzeAndPublish(token: UInt64, handler: @escaping ProgressHandler, establishAutomatic: Bool = false) async throws {
         phase = .analyzing; plan = nil; previewTiles = []; analysis = nil
-        let sourceTiles = try await processor.sourcePreviews(inputs, to: directory("Sources", token: token))
-        try checkCurrent(token)
-        sourcePreviews = sourceTiles
         let result: StitchAnalysis
         if inputs.count == 1 {
             result = StitchAnalysis(inputs: inputs, pairs: [])
         } else {
-            result = try await processor.analyze(inputs, exclusions: matchExclusions, autoOrder: !orderIsManual,
-                                                 progress: handler)
+            do {
+                result = try await processor.analyze(inputs, exclusions: matchExclusions, autoOrder: !orderIsManual,
+                                                     progress: handler)
+            } catch {
+                try checkCurrent(token)
+                if !(error is CancellationError) { try? await loadMissingSourcePreviews(token: token) }
+                try checkCurrent(token)
+                throw error
+            }
         }
         try checkCurrent(token)
         guard Set(result.inputs.map(\.id)).count == result.inputs.count,
@@ -523,7 +554,8 @@ public final class StitchSession {
                   pair.firstID == result.inputs[index].id && pair.secondID == result.inputs[index + 1].id
               }) else { throw StitchFailure(.invalidImage, detail: "The processor returned invalid source relationships.") }
         analysis = result; inputs = result.inputs
-        sourcePreviews = sourcePreviews.filter { tile in inputs.contains(where: { $0.id == tile.id }) }
+        let byID = Dictionary(uniqueKeysWithValues: sourcePreviews.map { ($0.id, $0) })
+        sourcePreviews = inputs.compactMap { byID[$0.id] }
         if establishAutomatic { automaticSnapshot = snapshot() }
         try await publishAnalysis(token: token)
     }
@@ -532,23 +564,27 @@ public final class StitchSession {
         try checkCurrent(token)
         plan = nil; previewTiles = []; exportedFiles = []
         guard let current = analysis else { phase = inputs.isEmpty ? .idle : .needsAdjustment; return }
-        if !deferSourcePreviews && Set(sourcePreviews.map(\.id)) != Set(inputs.map(\.id)) {
-            let sourceTiles = try await processor.sourcePreviews(inputs, to: directory("Sources", token: token))
-            try checkCurrent(token)
-            sourcePreviews = sourceTiles
-        }
         issues = current.issues + current.pairs.compactMap(\.issue)
+        if editorNeedsSources || !issues.isEmpty { try await loadMissingSourcePreviews(token: token) }
         guard issues.isEmpty else { phase = .needsAdjustment; return }
         do {
             let resolved = try StitchPlanBuilder.resolve(current)
             let built = try StitchPlanBuilder.build(resolved, crop: outputCrop)
             analysis = resolved; plan = built
-            let tiles = try await processor.preview(built, to: directory("Previews", token: token))
+            let tiles = try await processor.preview(built, to: directory("Previews", token: token)) { @MainActor tile in
+                try self.checkCurrent(token)
+                self.previewTiles.append(tile)
+            }
             try checkCurrent(token)
             previewTiles = tiles; phase = .ready
         } catch let failure as StitchFailure {
+            if revision == token { previewTiles = [] }
             try checkCurrent(token)
             issues = [failure.issue]; plan = nil; phase = .needsAdjustment
+            try await loadMissingSourcePreviews(token: token)
+        } catch {
+            if revision == token { previewTiles = [] }
+            throw error
         }
     }
 
@@ -564,6 +600,7 @@ public final class StitchSession {
         workingDirectory.appendingPathComponent(category).appendingPathComponent(String(token) + "-" + UUID().uuidString)
     }
     private func clearPresentation() {
+        editorNeedsSources = false
         inputs = []; analysis = nil; plan = nil; previewTiles = []; sourcePreviews = []; exportedFiles = []; issues = []; savedFileCount = 0
     }
     private func report(_ error: any Error) {

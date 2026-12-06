@@ -145,6 +145,7 @@ nonisolated final class ImageCache: @unchecked Sendable {
 struct TileImage: View {
     let url: URL?
     var placeholder: Color = Theme.sunken
+    var exportable = false
     @State private var image: UIImage?
 
     var body: some View {
@@ -152,7 +153,10 @@ struct TileImage: View {
             if let image {
                 Image(uiImage: image).resizable().interpolation(.high)
                     #if KAKA_BENCHMARK
-                    .onAppear { LaunchMeasurement.shared.firstTile(url) }
+                    .onAppear { if exportable { LaunchMeasurement.shared.firstTile(url) } }
+                    .onChange(of: exportable) { _, ready in
+                        if ready { LaunchMeasurement.shared.firstTile(url) }
+                    }
                     #endif
             } else {
                 placeholder
@@ -164,27 +168,6 @@ struct TileImage: View {
             image = await ImageCache.load(url)
         }
         .onDisappear { image = nil }
-    }
-}
-
-/// A screenshot thumbnail from Photos, for cards that are not stitched yet.
-struct AssetThumbnail: View {
-    let asset: ScreenshotAsset?
-    @Environment(StitchLibrary.self) private var library
-    @State private var image: CGImage?
-
-    var body: some View {
-        ZStack {
-            if let image {
-                Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
-            } else {
-                Theme.sunken
-            }
-        }
-        .task(id: asset?.id) {
-            guard let asset else { return }
-            image = await library.discoveryThumbnail(for: asset)
-        }
     }
 }
 

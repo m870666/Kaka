@@ -17,6 +17,9 @@ struct OverlapEvaluation: Sendable {
     /// Disagreeing content rows inside `segment`, and how many separate places they form.
     let disagreement: Int
     let disagreementRuns: Int
+    /// Agreeing rows with detail across the screen. A narrow shape (an avatar, an icon)
+    /// recurs from one post to the next and cannot place a screenshot by itself.
+    var wideEvidence = 0
 
     /// Real overlaps agree almost everywhere; at most a couple of places change (an image
     /// that loaded, a counter). Periodic look-alike content disagrees once per period.
@@ -58,7 +61,16 @@ struct OverlapMatcher {
     let staticTop: Int
     let staticBottom: Int
     let stationary: (top: Int, bottom: Int)
+    /// The same edges when the status bar and the home indicator may sit on scrolling content:
+    /// a bar that only starts below a see-through status bar is still found.
+    let reach: (top: Int, bottom: Int)
     let minimumEvidence: Int
+
+    /// Rows at the top where the clock and the battery are drawn over whatever is behind
+    /// them. What differs there says nothing about how far the page scrolled.
+    static func statusZone(_ height: Int) -> Int { height * 3 / 40 }
+    /// The same for the home indicator at the bottom.
+    static func homeZone(_ height: Int) -> Int { height / 50 }
 
     init(_ first: RowSignature, _ second: RowSignature,
          firstMask: MatchExclusion = MatchExclusion(), secondMask: MatchExclusion = MatchExclusion(),
@@ -69,6 +81,7 @@ struct OverlapMatcher {
         requestedSecondMask = secondMask
         let bands = Self.staticBands(first, second)
         stationary = Self.stationaryEdges(first, second, inferred: bands)
+        reach = Self.stationaryEdges(first, second, inferred: bands, throughDeviceZones: true)
         let bodyMask = MatchExclusion(top: stationary.top, bottom: stationary.bottom)
         self.firstMask = excludingFixedBands ? bodyMask : firstMask
         self.secondMask = excludingFixedBands ? bodyMask : secondMask
@@ -87,7 +100,14 @@ struct OverlapMatcher {
             }
         }
         let duplicate = duplicateEvidence()
-        if duplicate == nil, comparator == nil, let anchored = distinctiveRelation(allowAbove: allowAbove) { return anchored }
+        if comparator == nil, let anchored = distinctiveRelation(allowAbove: allowAbove) {
+            switch anchored {
+            // Rows found once in each screenshot, at different heights: the page moved. The
+            // same screen captured twice has every such row at the same height.
+            case .below, .above: return anchored
+            default: if duplicate == nil { return anchored }
+            }
+        }
 
         var offsets = useRowVotes ? Self.votedOffsets(first, second) : []
         for extra in extraCandidates where !offsets.contains(extra) { offsets.append(extra) }
@@ -100,8 +120,12 @@ struct OverlapMatcher {
                 evaluations.append((evaluation, true))
             }
         }
+        let minimumWide = max(4, minimumEvidence / 4)
         let accepted = evaluations
-            .filter { $0.0.coversOverlap && $0.0.isConsistent && $0.0.evidence >= minimumEvidence }
+            .filter {
+                $0.0.coversOverlap && $0.0.isConsistent && $0.0.evidence >= minimumEvidence
+                    && $0.0.wideEvidence >= minimumWide
+            }
             .sorted { $0.0.rank > $1.0.rank }
         let shown = evaluations.filter { !$0.above }.map(\.0).sorted { $0.rank > $1.rank }
 
@@ -131,9 +155,15 @@ struct OverlapMatcher {
         let rows = min(first.height, second.height)
         var informative = 0
         var equal = 0
-        for row in 0..<rows where !(first.isBlank(row) && second.isBlank(row)) {
+        for row in 0..<rows {
+            let same = rowsEqual(upper: first, row, lower: second, row, reversed: false)
+            // A row without edges can still differ: a picture's sky, a tinted panel.
+            if first.isBlank(row) && second.isBlank(row) {
+                if !same { informative += 1 }
+                continue
+            }
             informative += 1
-            if rowsEqual(upper: first, row, lower: second, row, reversed: false) { equal += 1 }
+            if same { equal += 1 }
         }
         guard informative >= minimumEvidence, Double(equal) >= 0.9 * Double(informative) else { return nil }
         return equal
@@ -201,7 +231,7 @@ struct OverlapMatcher {
         // The status bar (clock, battery) and the home indicator change between screenshots
         // without being content, so their zones never count against an offset.
         func isFixed(_ a: RowSignature, _ aRow: Int, _ b: RowSignature) -> Bool {
-            if aRow < a.height * 3 / 40 || aRow >= a.height - a.height / 50 { return true }
+            if aRow < Self.statusZone(a.height) || aRow >= a.height - Self.homeZone(a.height) { return true }
             guard aRow < b.height else { return false }
             return a.fixedRow(aRow, matches: b, at: aRow)
         }
@@ -220,10 +250,17 @@ struct OverlapMatcher {
         let barLimit = min(upper.height, lower.height) / 2
         // A repeated line can fill most of a very short overlap. Contradictory pixels
         // elsewhere in that strip disqualify it, even if they have little horizontal texture.
-        let bodyStart = max(start, upperMask.top, offset + max(stationary.top, lowerMask.top))
-        let bodyEnd = min(end, upper.height - max(stationary.bottom, upperMask.bottom), offset + lower.height - lowerMask.bottom)
+        let statusRows = Self.statusZone(lower.height), homeRows = Self.homeZone(upper.height)
+        var bodyStart = max(start, upperMask.top, offset + max(stationary.top, lowerMask.top))
+        var bodyEnd = min(end, upper.height - max(stationary.bottom, upperMask.bottom), offset + lower.height - lowerMask.bottom)
+        if reach.top > statusRows { bodyStart = max(bodyStart, offset + reach.top) }
+        if reach.bottom > homeRows { bodyEnd = min(bodyEnd, upper.height - reach.bottom) }
         let shortBody = bodyEnd - bodyStart <= min(256, min(upper.height, lower.height) / 6)
-        let agreesInBody = !shortBody || (bodyStart < bodyEnd && !states[(bodyStart - start)..<(bodyEnd - start)].contains(.mismatch))
+        // Under the lower screenshot's clock and the upper one's home indicator a row may
+        // differ without the page having changed.
+        let agreesInBody = !shortBody || (bodyStart < bodyEnd && !(bodyStart..<bodyEnd).contains { y in
+            states[y - start] == .mismatch && y - offset >= statusRows && y < upper.height - homeRows
+        })
         let covers = agreesInBody && headDisagreement <= allowance && tailDisagreement <= allowance
             && bestStart - start <= barLimit + lowerMask.top && end - bestEnd <= barLimit + upperMask.bottom
         var disagreement = 0
@@ -240,10 +277,12 @@ struct OverlapMatcher {
             }
         }
 
+        var wide = 0
+        for y in bestStart..<bestEnd where states[y - start] == .match && upper.wideDetail[y] { wide += 1 }
         let seam = Self.seam(in: states, start: start, segment: bestStart..<bestEnd)
         return OverlapEvaluation(offset: offset, evidence: bestMatches, segment: bestStart..<bestEnd,
                                  seam: seam.row, seamRange: seam.range, coversOverlap: covers,
-                                 disagreement: disagreement, disagreementRuns: runs)
+                                 disagreement: disagreement, disagreementRuns: runs, wideEvidence: wide)
     }
 
     /// Prefers an empty row near the middle of the agreeing segment, away from its edges.
@@ -280,9 +319,26 @@ struct OverlapMatcher {
         var high = row
         while low > lower, isEqual(low - 1) { low -= 1 }
         while high < upper, isEqual(high + 1) { high += 1 }
-        return (row, low...high)
+        let preferred = preferredSeam(in: low..<(high + 1)) { states[$0 - start] == .blankEqual }
+        return (preferred, low...high)
     }
 
+    static func preferredSeam(in safe: Range<Int>, isBlank: (Int) -> Bool) -> Int {
+        let margin = min(8, safe.count / 4)
+        let interior = (safe.lowerBound + margin)..<(safe.upperBound - margin)
+        let middle = interior.lowerBound + interior.count / 2
+        var row = middle, bestLength = 0, length = 0
+        for y in interior {
+            guard isBlank(y) else { length = 0; continue }
+            length += 1
+            let center = y - length / 2
+            if length > bestLength || (length == bestLength && abs(center - middle) < abs(row - middle)) {
+                row = center
+                bestLength = length
+            }
+        }
+        return row
+    }
     @inline(__always)
     private func rowsEqual(upper: RowSignature, _ upperRow: Int, lower: RowSignature, _ lowerRow: Int, reversed: Bool) -> Bool {
         if upper.hashes[upperRow] == lower.hashes[lowerRow] { return true }
@@ -329,7 +385,7 @@ struct OverlapMatcher {
                 let a = fromBottom ? first.height - 1 - k : k
                 let b = fromBottom ? second.height - 1 - k : k
                 guard !(first.isBlank(a) && second.isBlank(b)) else { continue }
-                if first.fixedRow(a, matches: second, at: b) {
+                if first.chromeRow(a, matches: second, at: b) {
                     lastEqual = k
                 } else {
                     mismatches += 1

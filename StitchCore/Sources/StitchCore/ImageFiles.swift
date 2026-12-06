@@ -165,9 +165,10 @@ public enum ImageFiles {
             context.interpolationQuality = interpolation
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         }
-        // Core Graphics bitmap contexts store premultiplied channels. Fully opaque images
-        // (nearly every screenshot) skip the unpremultiply pass after one fast scan.
-        if isFullyOpaque(bytes) { return try RasterImage(width: width, height: height, rgba: bytes) }
+        // A mask can leave parts of a canvas uncovered. Ordinary images without alpha
+        // cover the complete destination, so their decoder metadata saves a full scan.
+        let opaqueSource = !image.isMask && [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        if opaqueSource || isFullyOpaque(bytes) { return try RasterImage(width: width, height: height, rgba: bytes) }
         for row in 0..<height {
             if row.isMultiple(of: 32) { try Task.checkCancellation() }
             for index in stride(from: row * width * 4, to: (row + 1) * width * 4, by: 4) {

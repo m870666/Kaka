@@ -36,7 +36,8 @@ iPhone 和 iPad 长截图拼接工具：连续截几张画面有重叠的截图�
 
 - 授权读取照片后，从近期截图中找出属于同一段滚动内容的图片并自动拼接；无法可靠对齐的接缝会跳过
 - 通过有辨识度的像素行匹配极小重叠。并行解码和复用行特征可加快匹配，局部内容变化时可沿稳定像素行拼接，保留完整卡片
-- 也可通过系统照片选择器手动选图、调整顺序、裁剪、微调接缝，无需授予整个图库的读取权限
+- 页面带有悬浮工具栏或底部主屏幕指示条时也能识别重叠。向上滚动截取的画面会恢复为阅读顺序，重新打开 App 时会复用未变截图的匹配结果
+- 也可通过系统照片选择器手动选图，无需授予整个图库的读取权限。可调整截图顺序、裁剪长图，或拖动接缝，让它吸附到附近能对齐的位置
 - 全部处理在设备上完成；导出 PNG 和 JPEG，无水印
 - 保存到相册或通过系统分享；保存后可选择清理参与拼接的原截图，删除前会征求确认
 - 界面支持简体中文、繁體中文、英语、日语、法语、韩语和西班牙语
@@ -86,6 +87,12 @@ swift test --package-path StitchCore
 swift run --package-path StitchCore StitchDemo Fixtures
 ```
 
+要评估匹配效果，可在 `Corpus/` 下为每组截图建立一个子目录，按截取顺序给图片编号。可选的 `truth.json` 记录每对相邻截图预期的垂直位移，单位为像素，例如 `{"offsets":[683,696]}`。用 `"none"` 表示这两张应该分开。
+
+```sh
+swift run --package-path StitchCore StitchEval run Corpus
+```
+
 ## 项目结构
 
 | 路径 | 用途 |
@@ -97,6 +104,7 @@ swift run --package-path StitchCore StitchDemo Fixtures
 | `StitchCore/Sources/StitchCore` | 图像解码、重叠匹配、接缝计算、渲染和导出 |
 | `StitchCore/Sources/StitchWorkflow` | 近期截图扫描、分组、结果列表和编辑会话 |
 | `StitchCore/Sources/StitchDemo` | 生成合成截图和预期拼接结果 |
+| `StitchCore/Sources/StitchEval` | 用本地截图评估匹配结果和拼接耗时 |
 | `StitchCore/Tests`、`KakaTests` | 拼接、工作流和 App 服务测试 |
 | `Fixtures` | 合成的聊天、文章和列表截图，用于测试和调试演示 |
 | `Tools` | macOS 服务测试、图标生成和启动耗时测量工具 |
