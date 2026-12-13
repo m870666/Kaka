@@ -1,0 +1,96 @@
+name: unsigned-ipa
+
+# 目标：在 GitHub 云端 macOS runner 上编译 Kaka，产出一个未签名 .ipa。
+# 不在本机安装 Xcode，也不用 Apple 证书；拿到 ipa 后用全能签/爱思等现场签。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Kaka/**"
+      - "StitchCore/**"
+      - "Kaka.xcodeproj/**"
+      - ".github/workflows/ipa.yml"
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          swift --version
+
+      - name: Build (unsigned, device arm64)
+        run: |
+          set -o pipefail
+          LOG="$RUNNER_TEMP/build.log"
+          if ! xcodebuild \
+                -project Kaka.xcodeproj \
+                -scheme Kaka \
+                -configuration Release \
+                -sdk iphoneos \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath "$RUNNER_TEMP/dd" \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY="" \
+                build > "$LOG" 2>&1; then
+            echo ":::: BUILD FAILED, tail of log ::::"
+            tail -n 120 "$LOG"
+            exit 1
+          fi
+          tail -n 15 "$LOG"
+
+      - name: Package ipa
+        run: |
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/Kaka.app"
+          if [ ! -d "$APP" ]; then
+            echo "Kaka.app not found"; ls -R "$RUNNER_TEMP/dd/Build/Products" | head -50; exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
+          file "$APP/Kaka" | sed 's/^/binary: /'
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry -y Kaka-unsigned.ipa Payload
+          ls -lh Kaka-unsigned.ipa
+          shasum -a 256 Kaka-unsigned.ipa | tee Kaka-unsigned.ipa.sha256
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kaka-unsigned-ipa
+          path: |
+            Kaka-unsigned.ipa
+            Kaka-unsigned.ipa.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+
+      - name: Publish release with ipa
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "ipa-${GITHUB_RUN_NUMBER}" \
+            Kaka-unsigned.ipa Kaka-unsigned.ipa.sha256 \
+            --title "Kaka unsigned ipa #${GITHUB_RUN_NUMBER}" \
+            --notes "未签名 ipa，用全能签/爱思现场签名后安装。commit ${GITHUB_SHA}"
